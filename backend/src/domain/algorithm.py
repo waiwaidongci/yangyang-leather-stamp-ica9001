@@ -20,12 +20,22 @@ def dependence(values):
     return float(np.mean(np.abs(pairwise[np.triu_indices(pairwise.shape[0], k=1)])))
 
 
-def evaluate(rows, params):
-    observations = matrix(rows, FIELDS)
+def split(rows):
+    """Fixed-size sample split by coupon ID with the project seed."""
     ordered = np.array(sorted(range(len(rows)), key=lambda i: rows[i]["id"]))
     shuffled = np.random.default_rng(SEED).permutation(ordered)
-    holdout = shuffled[::5]
-    fitting = np.delete(shuffled, np.s_[::5])
+    return shuffled[::5], np.delete(shuffled, np.s_[::5])
+
+
+def fit(rows):
+    """Fit the deterministic model a run uses and return it with its split.
+
+    The split order and seed are fixed, so this reproduces the exact model a
+    succeeded run reported.  Blind scoring reuses this fit instead of fitting
+    again, so the sealed model is the run's model.
+    """
+    observations = matrix(rows, FIELDS)
+    holdout, fitting = split(rows)
     if np.any(np.ptp(observations[fitting], axis=0) <= 1e-10):
         raise ValueError("Each coupon measurement must vary in the fitting set.")
     scaler = StandardScaler().fit(observations[fitting])
@@ -39,20 +49,38 @@ def evaluate(rows, params):
             model.fit(scaled[fitting])
         except ConvergenceWarning as error:
             raise ValueError("Independent component fitting did not converge on these coupons.") from error
-    sources = model.transform(scaled)
+    return model, scaler, fitting, holdout
+
+
+def aligned(model):
+    """Component order and sign alignment shared by every consumer."""
     loading = model.mixing_
     channels = np.abs(loading).argmax(axis=0)
     signs = np.sign(loading[channels, np.arange(COMPONENT_COUNT)])
     order = sorted(range(COMPONENT_COUNT), key=lambda j: (channels[j], tuple(-np.abs(loading[:, j]))))
-    sources = (sources * signs)[:, order]
-    aligned = (loading * signs)[:, order]
+    return (loading * signs)[:, order], (signs, order)
+
+
+def transform(model, scaler, rows):
+    """Return aligned independent sources for the given coupons."""
+    scaled = scaler.transform(matrix(rows, FIELDS))
+    if np.any(np.std(scaled, axis=0) < 1e-8):
+        raise ValueError("The selected coupon signals have too little variation.")
+    sources = model.transform(scaled)
+    aligned_loading, (signs, order) = aligned(model)
+    return (sources * signs)[:, order], aligned_loading, scaled
+
+
+def evaluate(rows, params):
+    model, scaler, fitting, holdout = fit(rows)
+    sources, aligned_loading, scaled = transform(model, scaler, rows)
     if np.any(np.std(sources[holdout], axis=0) < 1e-8) or np.any(np.std(scaled[holdout], axis=0) < 1e-8):
         raise ValueError("The held-out coupon signals have too little variation to estimate dependence.")
 
     dominant = np.abs(sources).argmax(axis=1)
     strength = np.abs(sources).max(axis=1)
     cutoff = float(np.quantile(strength[fitting], params.review_quantile))
-    channel_by_component = np.abs(aligned).argmax(axis=0)
+    channel_by_component = np.abs(aligned_loading).argmax(axis=0)
     raw_dependence = dependence(scaled[holdout])
     component_dependence = dependence(sources[holdout])
     records = [{
@@ -72,7 +100,7 @@ def evaluate(rows, params):
             "fit_rows": len(fitting), "holdout_rows": len(holdout), "seed": SEED, "cutoff": number(cutoff),
             "iterations": model.n_iter_, "components": [{
                 "component": f"C{j + 1}", "strongest_reading": FIELDS[channel_by_component[j]],
-                "reading_loadings": dict(zip(FIELDS, map(number, aligned[:, j]))),
+                "reading_loadings": dict(zip(FIELDS, map(number, aligned_loading[:, j]))),
             } for j in range(COMPONENT_COUNT)],
         },
         "records": records,

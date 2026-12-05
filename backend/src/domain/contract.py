@@ -38,6 +38,11 @@ def normalize(rows):
 RULE = {"metric": 'holdout_separation_gain', "operator": '>=', "threshold": 0.025,
         "success_action": 'release_leather_coupon_reprints', "fallback_action": 'check_press_impression_measurements'}
 
+BLIND_RESOURCE = 'blind-coupon-batches'
+BLIND_RULE = {"metric": 'blind_separation_gain', "operator": '>=', "threshold": 0.025,
+              "success_action": 'issue_reprint_coupons', "fallback_action": 'hold_blind_batch'}
+BLIND_METHOD = '整批盲样同场比：首度揭分前封存的模型按原场盲样分离增益取最高分，达标才可用。'
+
 
 def handoff(result):
     value = result["metrics"][RULE["metric"]]

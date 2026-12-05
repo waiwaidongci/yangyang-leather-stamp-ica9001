@@ -14,13 +14,13 @@ curl --fail http://127.0.0.1:18330/api/workflow
 
 直接访问 API 使用端口 19330，通过网关使用 18330，PostgreSQL 映射至 17830。所有对外端口绑定到回环地址。`/openapi.json` 提供请求与响应结构。Redis、PostgreSQL、API、后台作业和 Nginx 网关各自带健康检查。
 
-首次启动会按 `SEED_DEMO=true` 准备 `qiyu-leather-relief-R31.csv` 的合成观测及三种角色。可在容器里执行 `docker compose exec -T backend python -m scripts.seed_demo` 重跑装载。密码 `Local-leather-2026!` 仅供本地演示。非演示部署应设置独立的 `JWT_SECRET` 和 `POSTGRES_PASSWORD`，禁用 `SEED_DEMO`，并按部署环境配置 TLS。手工清理使用 `docker compose down`。只有明确要清除本地数据时才加 `-v`。
+首次启动会按 `SEED_DEMO=true` 准备 `qiyu-leather-relief-R31.csv` 的合成观测及三种角色。拟合批 `qiyu-leather-relief-R31-fitting.csv`（QY-01 至 QY-06）与盲样批 `qiyu-leather-relief-R31-blind.csv`（QY-07、QY-08）分皮取材，盲样批已登记为同名的盲样批次。可在容器里执行 `docker compose exec -T backend python -m scripts.seed_demo` 重跑装载。密码 `Local-leather-2026!` 仅供本地演示。非演示部署应设置独立的 `JWT_SECRET` 和 `POSTGRES_PASSWORD`，禁用 `SEED_DEMO`，并按部署环境配置 TLS。手工清理使用 `docker compose down`。只有明确要清除本地数据时才加 `-v`。
 
 | 用户 | 角色权限 |
 |---|---|
-| analyst | 导入观测、提交计算、浏览并下载已发布产物 |
-| reviewer | 审核门槛、记录最终结论、读取审计、下载已发布产物 |
-| reader | 查看观测、运行摘要和已发布产物 |
+| analyst | 导入观测、提交计算、封存模型、领样、补录裁皮、浏览并下载已发布产物 |
+| reviewer | 审核门槛、首度揭分、记录最终结论、读取审计、下载已发布产物 |
+| reader | 查看观测、运行摘要、盲样比分和已发布产物 |
 
 ## 按班次交接
 
@@ -55,6 +55,24 @@ curl --fail http://127.0.0.1:18330/api/auth/login \
 
 可用容量 0、5 检查清单，以及使用不变深度输入验证失败。验收时对照样片号验证打乱输入行不改变结果。
 
+## 整批盲样选模型
+
+拟合片与盲样分皮取材：拟合批不含盲样所在的皮料批。运行成功后，其模型在首度揭分前封存到同一盲样批同场比分。
+
+| 步骤 | 接口 | 权限 |
+|---|---|---|
+| 登记盲样批 | `POST /api/blind-coupon-batches` | analyst |
+| 封存模型 | `POST /api/blind-coupon-batches/{id}/seals` | analyst |
+| 首度揭分 | `POST /api/blind-coupon-batches/{id}/reveal` | reviewer |
+| 查看比分 | `GET /api/blind-coupon-batches/{id}/selection` | 任意登录角色 |
+| 领复压样片 | `POST /api/blind-coupon-batches/{id}/issues?capacity=5` | analyst |
+| 回读领样记录 | `GET /api/blind-coupon-batches/{id}/issues` | 任意登录角色 |
+| 补录裁皮 | `POST /api/coupon-cuts` | analyst |
+
+封存的模型不再重拟合，直接以运行时的模型对整批盲样打分，报告 `blind_separation_gain`。门槛同为 ≥ 0.025，达标的取最高分；最高分并列则状态为 `deferred`，此时领样返回 409 `selection_deferred`。封存与揭分共用一条确认序号，同一批上后确认的封存不进入本场比分；揭过分后的盲样批拒绝新模型。
+
+晚到的裁皮记录若证实某模型的拟合样片来自盲样原皮，则撤销该模型，其余模型按原场成绩递补，不重新打分。已被撤销的模型在揭分前已封存也同样处理。领样时把当时生效的模型写入领样记录，之后递补只影响新领的样片；`GET .../issues` 可逐条回读每次领样使用的 `run_id` 与 `seal_id`。已领出的样片仍按领用时的模型执行。
+
 ## 观测与算法
 
 每行均需提供批次内唯一的 `id`。范围、参数默认值和错误由 `/api/workflow` 与 API 共同约束。
@@ -71,7 +89,7 @@ curl --fail http://127.0.0.1:18330/api/auth/login \
 
 ## 源码
 
-- `backend/src/domain/` 定义观测、算法、复核门槛和样本。
+- `backend/src/domain/` 定义观测、算法、复核门槛、盲样比分、选择规则和样本。
 - `backend/src/routes/`、`schemas/`、`services/`、`models/` 分别处理 HTTP、数据结构、业务和查询。
 - `backend/src/worker.py` 执行后台任务。PostgreSQL 保存队列和领取租约，Redis 加速唤醒并执行请求配额。
 - `backend/migrations/` 保存数据库约束。角色、作业状态及审核枚举同时见 `backend/src/enums.py`。
